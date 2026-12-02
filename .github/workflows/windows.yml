@@ -48,7 +48,7 @@ jobs:
           if ($env:RUNNER_ARCH -ne $env:TARGET_ARCH -or $osArch -ne $env:TARGET_ARCH -or $processArch -ne $env:TARGET_ARCH) {
             throw "Expected a native $env:TARGET_ARCH runner and PowerShell process."
           }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Configure
@@ -87,7 +87,7 @@ jobs:
           }
       - name: Run Windows tests (including startup)
         run: ctest --test-dir windows/build -C Release --output-on-failure --no-tests=error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: windows/build/Release/podcast.exe
