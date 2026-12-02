@@ -479,4 +479,34 @@ class PlatformFeedAdapterTest {
         assertTrue(PlatformFeedAdapter.parseFeedXml("<rss><channel><title>未闭合</channel></rss>").isFailure)
         assertTrue(PlatformFeedAdapter.parseFeedXml("not xml at all").isFailure)
     }
+
+    @Test fun parseFeedXmlRejectsNonFeedRoot() {
+        val sitemap = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <urlset><url><loc>https://example.invalid/</loc></url></urlset>
+        """.trimIndent()
+        val error = PlatformFeedAdapter.parseFeedXml(sitemap).exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error?.message.orEmpty().contains("不是 RSS"))
+        assertTrue(PlatformFeedAdapter.parseSubscriptionDocument(sitemap).isFailure)
+    }
+
+    @Test fun parseSubscriptionDocumentSplitsByRootNotPrefix() {
+        val comment = "x".repeat(4096)
+        val opml = "<?xml version=\"1.0\"?><!--" + comment + "--><opml><body>" +
+            "<outline text=\"Show\" xmlUrl=\"https://feeds.example.test:8443/rss\"/></body></opml>"
+        val document = PlatformFeedAdapter.parseSubscriptionDocument(opml).getOrThrow()
+        assertTrue(document is PlatformFeedAdapter.SubscriptionDocument.Opml)
+        val feeds = (document as PlatformFeedAdapter.SubscriptionDocument.Opml).feeds
+        assertEquals(listOf("Show"), feeds.map { it.title })
+        assertTrue(feeds.single().xmlUrl.endsWith(":8443/rss"))
+
+        val rss = "<?xml version=\"1.0\"?><rss><channel><title>Show</title></channel></rss>"
+        val feedDocument = PlatformFeedAdapter.parseSubscriptionDocument(rss).getOrThrow()
+        assertTrue(feedDocument is PlatformFeedAdapter.SubscriptionDocument.Feed)
+        assertEquals(
+            "Show",
+            (feedDocument as PlatformFeedAdapter.SubscriptionDocument.Feed).feed.title,
+        )
+    }
 }
