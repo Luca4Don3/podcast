@@ -164,6 +164,23 @@ create_device() {
     printf '%s\n' "$udid"
 }
 
+# 失败时把崩溃报告与系统日志打到 CI 日志里，便于定位启动即退出的原因。
+launch_app() {
+    local udid=$1 category=$2
+    if xcrun simctl launch --terminate-running-process "$udid" "$bundle_id"; then
+        return 0
+    fi
+    printf 'Launch failed at Dynamic Type %s; collecting diagnostics\n' "$category" >&2
+    xcrun simctl spawn "$udid" log show --last 3m --style compact \
+        --predicate 'process == "podcast" OR senderImagePath CONTAINS "podcast"' 2>/dev/null \
+        | tail -200 | sed 's/^/LOG: /' >&2 || true
+    while IFS= read -r report; do
+        printf 'CRASH REPORT %s\n' "$report" >&2
+        sed -n '1,160p' "$report" >&2 || true
+    done < <(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -name 'podcast*.ips' -mmin -10 2>/dev/null)
+    return 1
+}
+
 smoke_device() {
     local slot=$1 udid=$2 category actual
     printf 'Booting %s smoke simulator (%s)\n' "$slot" "$udid"
@@ -178,7 +195,7 @@ smoke_device() {
             return 1
         fi
         printf 'Launching %s with Dynamic Type %s (verified simulator setting)\n' "$slot" "$actual"
-        xcrun simctl launch --terminate-running-process "$udid" "$bundle_id"
+        launch_app "$udid" "$actual"
     done
 }
 
