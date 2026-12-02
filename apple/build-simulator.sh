@@ -25,6 +25,11 @@ xcodebuild -project "$root/apple/podcast.xcodeproj" -scheme podcast \
     -derivedDataPath "$work/DerivedData" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=NO \
     MARKETING_VERSION="$marketing" CURRENT_PROJECT_VERSION="$build" build
 app="$work/DerivedData/Build/Products/Release-iphonesimulator/podcast.app"
+# 动态包产物不会被自动嵌入；若仍以 @rpath 引用它，安装后启动会立即被 dyld 终止。
+if /usr/bin/otool -L "$app/podcast" | grep -q 'PodcastLibSMB2.framework'; then
+    echo 'Refusing to ship: PodcastLibSMB2 is still a dynamic @rpath dependency.' >&2
+    exit 1
+fi
 python3 - "$app/Info.plist" "$marketing" "$build" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], 'rb') as fp:
