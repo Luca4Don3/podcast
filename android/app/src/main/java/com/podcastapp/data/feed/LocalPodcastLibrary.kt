@@ -564,9 +564,13 @@ class LocalPodcastLibrary private constructor(
                 SourceTransportSecurity.assertSchemeAllowed(safeUrl, hopTransport)
                 val requestCredentials = (reference as? FeedReference.DirectFeed)?.credentials
                     ?: SourceCredentials()
-                val request = Request.Builder().url(safeUrl).header("User-Agent", USER_AGENT).apply {
-                    credentialHeaders(requestCredentials).forEach { (name, value) -> header(name, value) }
-                }.build()
+                val request = Request.Builder().url(safeUrl)
+                    .header("User-Agent", USER_AGENT)
+                    // 部分源按 Accept 区分订阅文档与网页，缺少该头可能返回 406 或登录页。
+                    .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*")
+                    .apply {
+                        credentialHeaders(requestCredentials).forEach { (name, value) -> header(name, value) }
+                    }.build()
                 var result: String? = null
                 val response = try {
                     buildSourceClient(requestCredentials, hopTransport).newCall(request).execute()
