@@ -129,13 +129,16 @@ fun DiscoverScreen(
         digest = digest,
     )
     val startImport = {
-        val selectedCredentials = credentials
-        val selectedTransport = transport
-        // 提交后立即清空一次性凭据与敏感传输材料，不留在组合状态里。
-        secret = ""
-        clientKeyPem = ""
-        clientKeyPassword = ""
-        viewModel.`import`(selectedCredentials, selectedTransport)
+        // 失败重试要复用同一次填写的凭据，所以成功提示出现后才清空（见下方 LaunchedEffect）。
+        viewModel.`import`(credentials, transport)
+    }
+    // 导入成功后清空一次性凭据与敏感传输材料，避免长期驻留在组合状态里。
+    LaunchedEffect(state.message) {
+        if (state.message != null) {
+            secret = ""
+            clientKeyPem = ""
+            clientKeyPassword = ""
+        }
     }
     fun submitAndHideKeyboard() {
         focusManager.clearFocus()
@@ -346,7 +349,7 @@ fun DiscoverScreen(
 
         Text("平台链接导入", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
         Text(
-            "无需登录 App。粘贴 RSS、Atom 或 OPML 地址即可订阅；也可粘贴 Apple 播客分享链接。",
+            "无需登录 App。粘贴 RSS、Atom 或 OPML 地址即可订阅；也可粘贴 Apple 播客分享链接。支持一次粘贴多个地址，每行一个。",
             style = MaterialTheme.typography.bodyLarge,
         )
         OutlinedTextField(
@@ -356,7 +359,7 @@ fun DiscoverScreen(
             label = { Text("节目链接") },
             supportingText = {
                 Text(
-                    state.platformHint.ifBlank { "以 https:// 或 http:// 开头" },
+                    state.platformHint.ifBlank { "以 https:// 或 http:// 开头；多行可一次导入" },
                     color = if (state.platformHint.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant
                     else MaterialTheme.colorScheme.primary,
                 )
@@ -368,7 +371,7 @@ fun DiscoverScreen(
                 capitalization = KeyboardCapitalization.None,
             ),
             keyboardActions = KeyboardActions(onDone = { submitAndHideKeyboard() }),
-            singleLine = true,
+            maxLines = 4,
             modifier = Modifier.fillMaxWidth(),
         )
 

@@ -8,11 +8,16 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,7 +46,10 @@ private const val USER_AGENT = "PodcastApp-LocalFeed/1.5"
 /** 平台页面无法直接解析时给用户看的固定提示；不会抓取任何网页。 */
 const val PUBLIC_FEED_REQUIRED_MESSAGE = "需要节目公开 RSS 地址"
 
-private val OPML_ROOT = Regex("""<\s*opml\b""", RegexOption.IGNORE_CASE)
+/** 直链返回网页（节目主页、登录页）而不是订阅文档时的提示。 */
+const val PUBLIC_FEED_PAGE_MESSAGE = "该地址返回的是网页而不是 RSS/Atom，请填写节目的公开 RSS 地址（不是节目主页）"
+
+private const val MAX_XML_PROLOG_BYTES = 512
 
 /** 本节目公开的订阅与单集，全部存在应用私有目录，不经过自建服务器。 */
 @Serializable
@@ -348,14 +356,23 @@ class LocalPodcastLibrary private constructor(
     ): List<LocalFeed> {
         SourceTransportSecurity.assertSchemeAllowed(url, transport)
         val xml = fetchText(url, credentials, transport)
-        if (OPML_ROOT.containsMatchIn(xml.take(2048))) {
-            val outlines = PlatformFeedAdapter.parseOpml(xml).getOrThrow()
-            if (outlines.isEmpty()) throw IllegalArgumentException("OPML 中没有可用的公开 feed 地址")
-            return outlines.map { outline ->
-                importRss(outline.xmlUrl, outline.xmlUrl, FeedPlatform.DIRECT, credentials, transport, outline.title)
+        if (looksLikeHtml(xml)) throw IllegalArgumentException(PUBLIC_FEED_PAGE_MESSAGE)
+        // 按根元素区分 OPML / RSS / Atom，避免把 OPML 当 feed 解析或把网页存成 0 集订阅。
+        return when (val document = PlatformFeedAdapter.parseSubscriptionDocument(xml).getOrThrow()) {
+            is PlatformFeedAdapter.SubscriptionDocument.Opml -> {
+                if (document.feeds.isEmpty()) throw IllegalArgumentException("OPML 中没有可用的公开 feed 地址")
+                document.feeds.map { outline ->
+                    importRss(outline.xmlUrl, outline.xmlUrl, FeedPlatform.DIRECT, credentials, transport, outline.title)
+                }
             }
+            is PlatformFeedAdapter.SubscriptionDocument.Feed ->
+                listOf(importRss(url, url, FeedPlatform.DIRECT, credentials, transport, xml = xml))
         }
-        return listOf(importRss(url, url, FeedPlatform.DIRECT, credentials, transport, xml = xml))
+    }
+
+    private fun looksLikeHtml(xml: String): Boolean {
+        val head = xml.trimStart().take(512).lowercase(Locale.ROOT)
+        return head.startsWith("<!doctype html") || head.startsWith("<html")
     }
 
     private fun parseAppleFeedUrl(lookupJson: String): String {
@@ -551,7 +568,16 @@ class LocalPodcastLibrary private constructor(
                     credentialHeaders(requestCredentials).forEach { (name, value) -> header(name, value) }
                 }.build()
                 var result: String? = null
-                buildSourceClient(requestCredentials, hopTransport).newCall(request).execute().use { response ->
+                val response = try {
+                    buildSourceClient(requestCredentials, hopTransport).newCall(request).execute()
+                } catch (error: SSLException) {
+                    throw IOException(
+                        "HTTPS 证书校验失败：${error.message ?: "无法建立安全连接"}；请确认地址与系统时间，" +
+                            "私有 CA 可在“来源认证和传输设置”中填写",
+                        error,
+                    )
+                }
+                response.use { response ->
                     when {
                         response.code in 300..399 -> {
                             if (hop == MAX_REDIRECTS) throw IOException("跳转次数过多")
@@ -563,8 +589,11 @@ class LocalPodcastLibrary private constructor(
                             hopTransport = transportForRedirect(safeUrl, nextUrl, hopTransport)
                             current = nextUrl
                         }
-                        !response.isSuccessful -> throw IOException("HTTP " + response.code)
-                        else -> result = readBounded(response.body?.byteStream() ?: throw IOException("响应为空"))
+                        !response.isSuccessful -> throw httpFailure(response.code)
+                        else -> result = decodeFeedBytes(
+                            readBoundedBytes(response.body?.byteStream() ?: throw IOException("响应为空")),
+                            response.header("Content-Type"),
+                        )
                     }
                 }
                 if (result != null) return result as String
@@ -614,7 +643,7 @@ class LocalPodcastLibrary private constructor(
             return builder.build()
         }
 
-        private fun readBounded(input: InputStream): String {
+        private fun readBoundedBytes(input: InputStream): ByteArray {
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(16 * 1024)
             var total = 0
@@ -627,7 +656,100 @@ class LocalPodcastLibrary private constructor(
                     output.write(buffer, 0, read)
                 }
             }
-            return String(output.toByteArray(), Charsets.UTF_8)
+            return output.toByteArray()
         }
+
+        /** 把状态码翻译成可操作的提示；不再只显示一个裸 “HTTP 403”。 */
+        private fun httpFailure(code: Int): IOException = IOException(
+            when (code) {
+                401, 403 ->
+                    "HTTP $code：来源要求认证或拒绝访问；公开源请确认地址可用，私有源请在“来源认证”中填写凭据"
+                404, 410 -> "HTTP $code：订阅地址不存在或已失效，请检查链接"
+                429 -> "HTTP 429：请求过于频繁，请稍后重试"
+                in 500..599 -> "HTTP $code：订阅服务器暂时不可用，请稍后重试"
+                else -> "HTTP $code：订阅地址无法访问"
+            },
+        )
     }
 }
+
+
+/**
+ * 按 BOM、XML 声明、Content-Type、内容回退依次选择字符集。
+ * 之前一律按 UTF-8 解码，GBK/GB2312 的中文源会变乱码，个别字节还会让 XML 解析直接失败。
+ */
+internal fun decodeFeedBytes(bytes: ByteArray, contentType: String? = null): String {
+    if (bytes.isEmpty()) return ""
+    charsetFromBom(bytes)?.let { (charset, offset) ->
+        return String(bytes, offset, bytes.size - offset, charset)
+    }
+    utf16WithoutBom(bytes)?.let { return String(bytes, it) }
+    for (name in listOfNotNull(declaredEncoding(bytes), contentType?.let(::headerCharset))) {
+        val charset = charsetOrNull(name) ?: continue
+        // 声明为 UTF-16/32 却以 ASCII '<' 开头：声明与字节不符，按 ASCII 兼容文本继续判断。
+        if ((charset.name().startsWith("UTF-16") || charset.name().startsWith("UTF-32")) &&
+            bytes[0] == '<'.code.toByte()
+        ) {
+            continue
+        }
+        return String(bytes, charset)
+    }
+    return if (isStrictUtf8(bytes)) {
+        String(bytes, Charsets.UTF_8)
+    } else {
+        String(bytes, charsetOrNull("GB18030") ?: Charsets.UTF_8)
+    }
+}
+
+private fun charsetFromBom(bytes: ByteArray): Pair<Charset, Int>? = when {
+    bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
+        Charsets.UTF_8 to 3
+    bytes.size >= 4 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() &&
+        bytes[2] == 0.toByte() && bytes[3] == 0.toByte() -> charsetOrNull("UTF-32LE")?.let { it to 4 }
+    bytes.size >= 4 && bytes[0] == 0.toByte() && bytes[1] == 0.toByte() &&
+        bytes[2] == 0xFE.toByte() && bytes[3] == 0xFF.toByte() -> charsetOrNull("UTF-32BE")?.let { it to 4 }
+    bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() ->
+        charsetOrNull("UTF-16LE")?.let { it to 2 }
+    bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() ->
+        charsetOrNull("UTF-16BE")?.let { it to 2 }
+    else -> null
+}
+
+private fun utf16WithoutBom(bytes: ByteArray): Charset? {
+    if (bytes.size < 4) return null
+    return when {
+        bytes[0] == 0.toByte() && bytes[1] == '<'.code.toByte() -> charsetOrNull("UTF-16BE")
+        bytes[0] == '<'.code.toByte() && bytes[1] == 0.toByte() -> charsetOrNull("UTF-16LE")
+        else -> null
+    }
+}
+
+private val XML_DECLARATION_ENCODING =
+    Regex("""encoding\s*=\s*["']([A-Za-z][A-Za-z0-9._-]*)["']""", RegexOption.IGNORE_CASE)
+
+private fun declaredEncoding(bytes: ByteArray): String? {
+    val header = String(bytes, 0, minOf(bytes.size, MAX_XML_PROLOG_BYTES), Charsets.ISO_8859_1)
+    if (!header.startsWith("<?xml")) return null
+    val end = header.indexOf("?>")
+    if (end < 0) return null
+    return XML_DECLARATION_ENCODING.find(header.substring(0, end))?.groupValues?.get(1)
+}
+
+private fun headerCharset(contentType: String): String? {
+    val index = contentType.indexOf("charset=", ignoreCase = true)
+    if (index < 0) return null
+    return contentType.substring(index + "charset=".length)
+        .substringBefore(';')
+        .trim()
+        .trim('"', '\'')
+        .takeIf { it.isNotEmpty() }
+}
+
+private fun charsetOrNull(name: String): Charset? = runCatching { Charset.forName(name) }.getOrNull()
+
+private fun isStrictUtf8(bytes: ByteArray): Boolean = runCatching {
+    Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes))
+}.isSuccess

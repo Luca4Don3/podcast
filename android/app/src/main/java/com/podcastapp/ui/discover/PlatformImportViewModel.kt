@@ -63,25 +63,44 @@ class PlatformImportViewModel(app: Application) : AndroidViewModel(app) {
         transport: SourceTransport = SourceTransport(),
     ) {
         if (_state.value.loading) return
-        val input = _state.value.input
+        val targets = splitImportInputs(_state.value.input)
+        if (targets.isEmpty()) {
+            _state.value = _state.value.copy(error = "请粘贴至少一个 RSS、Atom 或 OPML 地址", message = null)
+            return
+        }
         _state.value = _state.value.copy(loading = true, error = null, message = null)
         viewModelScope.launch {
-            try {
-                val imported = library.`import`(input, credentials, transport).getOrThrow()
-                _state.value = _state.value.copy(
-                    loading = false,
-                    input = "",
-                    platformHint = "",
-                    message = "已导入并订阅 ${imported.size} 个节目",
-                )
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                _state.value = _state.value.copy(
-                    loading = false,
-                    error = error.message?.takeIf { it.isNotBlank() } ?: "导入失败，请检查链接与网络后重试。",
-                )
+            val imported = ArrayList<LocalFeed>()
+            val failed = ArrayList<String>()
+            var firstFailure: String? = null
+            for (target in targets) {
+                try {
+                    imported += library.`import`(target, credentials, transport).getOrThrow()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    failed += target
+                    if (firstFailure == null) {
+                        firstFailure = error.message?.takeIf { it.isNotBlank() }
+                            ?: "导入失败，请检查链接与网络后重试。"
+                    }
+                }
             }
+            // 全部成功才清空输入；有失败时保留失败行，可直接重试。
+            val message = if (imported.isEmpty()) {
+                null
+            } else if (failed.isEmpty()) {
+                "已导入并订阅 " + imported.size + " 个节目"
+            } else {
+                "已导入 " + imported.size + " 个节目，" + failed.size + " 个链接未成功"
+            }
+            _state.value = _state.value.copy(
+                loading = false,
+                input = failed.joinToString("\n"),
+                platformHint = platformHint(failed.firstOrNull().orEmpty()),
+                message = message,
+                error = firstFailure,
+            )
         }
     }
 

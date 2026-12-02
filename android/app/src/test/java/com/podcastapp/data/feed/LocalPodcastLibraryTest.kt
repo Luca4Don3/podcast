@@ -495,4 +495,38 @@ class LocalPodcastLibraryTest {
     private companion object {
         const val FEED = "https://cdn.example.com/local.xml"
     }
+
+    @Test fun rejectsHtmlPageAndNonFeedXmlWithActionableMessage() {
+        val dir = tempDir()
+        val htmlLibrary = library(dir) { "<!DOCTYPE html><html><body>节目主页</body></html>" }
+        val htmlError = runBlocking { htmlLibrary.`import`(FEED).exceptionOrNull() }
+        assertTrue(htmlError is IllegalArgumentException)
+        assertEquals(PUBLIC_FEED_PAGE_MESSAGE, htmlError?.message)
+        assertTrue(htmlLibrary.feeds.value.isEmpty())
+
+        val sitemapLibrary = library(tempDir()) { "<?xml version=\"1.0\"?><urlset><url/></urlset>" }
+        val xmlError = runBlocking { sitemapLibrary.`import`(FEED).exceptionOrNull() }
+        assertTrue(xmlError is IllegalArgumentException)
+        assertTrue(xmlError?.message.orEmpty().contains("不是 RSS"))
+        assertTrue(sitemapLibrary.feeds.value.isEmpty())
+    }
+
+    @Test fun importsOpmlByRootEvenAfterLongProlog() {
+        val dir = tempDir()
+        val opmlUrl = "https://lists.example.invalid/subscriptions.opml"
+        val comment = "x".repeat(4096)
+        val opml = "<?xml version=\"1.0\"?><!--" + comment + "--><opml><body>" +
+            "<outline text=\"本地节目\" xmlUrl=\"" + FEED + "\"/></body></opml>"
+        val library = library(dir) { url ->
+            when (url) {
+                FEED -> rss("本地节目")
+                opmlUrl -> opml
+                else -> error("unexpected fetch: " + url)
+            }
+        }
+        val imported = runBlocking { library.`import`(opmlUrl).getOrThrow() }.single()
+        assertEquals(FEED, imported.feedUrl)
+        assertEquals("本地节目", imported.podcast.title)
+        assertTrue(imported.podcast.subscribed)
+    }
 }

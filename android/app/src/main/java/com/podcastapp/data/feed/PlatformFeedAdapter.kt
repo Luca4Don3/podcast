@@ -100,8 +100,13 @@ data class ParsedFeed(
     val items: List<ParsedEpisode>,
 )
 
+/** 根元素不是 RSS/Atom/OPML 时的统一提示（节目网页、登录页、站点地图等）。 */
+const val UNSUPPORTED_FEED_MESSAGE = "该地址返回的内容不是 RSS/Atom/OPML，可能是节目网页或登录页；请填写节目公开 RSS 地址"
+
 object PlatformFeedAdapter {
     private const val MAX_ITEMS = 500
+    /** RSS 2.0 / Atom / RSS 1.0（rdf:RDF）的合法根元素（小写）。 */
+    private val FEED_ROOTS = setOf("rss", "feed", "rdf")
     private const val MAX_XML_CHARS = 4 * 1024 * 1024
     private const val MAX_URL_LENGTH = 8192
 
@@ -136,9 +141,29 @@ object PlatformFeedAdapter {
         classify(sanitized.url, uri, sanitized.credentials ?: credentials)
     }
 
+    /** 订阅文档：按 XML 根元素区分 OPML 与 RSS/Atom，不再靠前若干字节的 `<opml` 子串猜测。 */
+    sealed interface SubscriptionDocument {
+        data class Feed(val feed: ParsedFeed) : SubscriptionDocument
+        data class Opml(val feeds: List<OpmlFeed>) : SubscriptionDocument
+    }
+
+    /** 导入入口：只解析一次，再按根元素分流；未知根元素明确报错，不静默保存成 0 集订阅。 */
+    fun parseSubscriptionDocument(xml: String): Result<SubscriptionDocument> = runCatching {
+        val document = parseDocument(xml)
+        val root = document.documentElement ?: throw IllegalArgumentException(UNSUPPORTED_FEED_MESSAGE)
+        when (val name = rootName(root)) {
+            "opml" -> SubscriptionDocument.Opml(opmlFeeds(document))
+            in FEED_ROOTS -> SubscriptionDocument.Feed(feedFrom(document))
+            else -> throw IllegalArgumentException("$UNSUPPORTED_FEED_MESSAGE（根元素：$name）")
+        }
+    }
+
     /** 解析 OPML，提取 outline 的 xmlUrl/title，按 xmlUrl 去重，最多 500 条，输入上限 4 MiB。 */
     fun parseOpml(xml: String): Result<List<OpmlFeed>> = runCatching {
-        val document = parseDocument(xml)
+        opmlFeeds(parseDocument(xml))
+    }
+
+    private fun opmlFeeds(document: Document): List<OpmlFeed> {
         val nodes = document.documentElement.getElementsByTagName("*")
         val seen = LinkedHashSet<String>()
         val feeds = ArrayList<OpmlFeed>()
@@ -154,12 +179,21 @@ object PlatformFeedAdapter {
             feeds.add(OpmlFeed(title = title, xmlUrl = xmlUrl))
             if (feeds.size >= MAX_ITEMS) break
         }
-        feeds
+        return feeds
     }
 
     /** 解析 RSS2 channel/item 或 Atom feed/entry，安全解析且最多 500 条，输入上限 4 MiB。 */
     fun parseFeedXml(xml: String): Result<ParsedFeed> = runCatching {
         val document = parseDocument(xml)
+        val root = document.documentElement ?: throw IllegalArgumentException(UNSUPPORTED_FEED_MESSAGE)
+        require(rootName(root) in FEED_ROOTS) { UNSUPPORTED_FEED_MESSAGE }
+        feedFrom(document)
+    }
+
+    private fun rootName(root: Element): String =
+        (root.localName ?: root.nodeName.substringAfter(':')).lowercase(Locale.ROOT)
+
+    private fun feedFrom(document: Document): ParsedFeed {
         val root = document.documentElement
         val container = childElements(root).firstOrNull { it.isNamed("channel") } ?: root
         val title = childText(container, "title")
@@ -170,7 +204,7 @@ object PlatformFeedAdapter {
         } else {
             descendants(root).filter { it.isNamed("item") || it.isNamed("entry") }
         }
-        ParsedFeed(
+        return ParsedFeed(
             title = title,
             description = description,
             items = elements.take(MAX_ITEMS).map(::parseEpisode),
