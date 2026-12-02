@@ -40,12 +40,12 @@ jobs:
       ELF_CLASS: ${{ matrix.elf_class }}
       ELF_MACHINE: ${{ matrix.elf_machine }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Build and test Debian architecture in isolated rootfs
         run: bash tests/build-linux-desktop.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-debian12-${{ matrix.abi }}
           path: output/desktop/podcast-linux-debian12-${{ matrix.abi }}.tar.gz
@@ -64,7 +64,7 @@ jobs:
     env:
       TEST_ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Configure and build Universal 2
@@ -82,7 +82,7 @@ jobs:
       - name: Archive Universal 2 preview
         if: matrix.arch == 'arm64'
         run: ditto -c -k --keepParent output/macos/podcast.app output/podcast-macos-universal2.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.arch == 'arm64'
         with:
           name: macos-universal2

@@ -26,8 +26,8 @@ jobs:
     name: Android phone and tablet
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
@@ -61,7 +61,7 @@ jobs:
           assert found, "no APK exported"
           print("\n".join(f"{p} {p.stat().st_size}" for p in found))
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android
           path: android/app/build/outputs/podcast/compact/**/podcast-*.apk
@@ -72,14 +72,14 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Test shared API
         run: swift test --package-path apple
       - name: Build and check the universal simulator app
         run: bash apple/build-simulator.sh output/apple
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: apple-simulator
           path: output/apple/podcast-*-ios-simulator.zip
@@ -95,8 +95,8 @@ jobs:
     needs: [android, apple]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           pattern: "{android,apple-simulator}"
